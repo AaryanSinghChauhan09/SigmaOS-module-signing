@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use module_signing::*;
 
 fn main() {

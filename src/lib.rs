@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-module-signing — kernel module signature audit.
 //!
 //! Reads `modinfo` signature fields (signer, sig_id, sig_key,
