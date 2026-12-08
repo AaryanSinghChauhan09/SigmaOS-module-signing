@@ -8,3 +8,7 @@ description = "SigmaOS module-signing component - kernel_subsystem"
 [lib]
 name = "module_signing"
 path = "src/lib.rs"
+
+[[bin]]
+name = "SigmaOS-module-signing"
+path = "src/main.rs"

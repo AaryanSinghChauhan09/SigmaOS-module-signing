@@ -1,240 +1,176 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-module-signing: module signing component model.
+//! SigmaOS-module-signing — kernel module signature audit.
 //!
-//! Real implementation: signings, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Reads `modinfo` signature fields (signer, sig_id, sig_key,
+//! sig_hashalgo) for .ko files and CONFIG_MODULE_SIG* from
+//! /boot/config-*, plus module.sig_enforce state.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signing {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// Signature metadata from `modinfo` output.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SigInfo {
+    pub module: String,
+    pub signed: bool,
+    pub signer: Option<String>,
+    pub sig_id: Option<String>,
+    pub sig_key: Option<String>,
+    pub sig_hashalgo: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum ModuleSigningError {
-    EmptySigningName,
-    DuplicateSigning(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ModuleSigningError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptySigningName => write!(f, "signing name must not be empty"),
-            Self::DuplicateSigning(id) => write!(f, "duplicate signing {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for ModuleSigningError {}
-
-pub struct ModuleSigning {
-    pub name: String,
-    signings: BTreeMap<String, Signing>,
-    events: BTreeMap<String, Event>,
-}
-
-impl ModuleSigning {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            signings: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_signing(&mut self, item: Signing) -> Result<(), ModuleSigningError> {
-        if item.name.trim().is_empty() {
-            return Err(ModuleSigningError::EmptySigningName);
-        }
-        let id = item.id.clone();
-        if self.signings.contains_key(&id) {
-            return Err(ModuleSigningError::DuplicateSigning(id.clone()));
-        }
-        self.signings.insert(id, item);
-        Ok(())
-    }
-
-    pub fn signing_count(&self) -> usize {
-        self.signings.len()
-    }
-
-    pub fn get_signing(&self, id: &str) -> Option<&Signing> {
-        self.signings.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ModuleSigningError> {
-        if event.subject.trim().is_empty() {
-            return Err(ModuleSigningError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn signings(&self) -> impl Iterator<Item = &Signing> {
-        self.signings.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.signings.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ModuleSigningError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ModuleSigningError::Io(e)),
+/// Parse `modinfo` output for signature fields.
+pub fn parse_modinfo(text: &str, module: &str) -> SigInfo {
+    let mut info = SigInfo {
+        module: module.to_string(),
+        ..Default::default()
+    };
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ModuleSigningError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_signing(Signing {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        let v = v.trim().to_string();
+        if v.is_empty() {
+            continue;
+        }
+        match k.trim() {
+            "signer" => {
+                info.signer = Some(v);
+                info.signed = true;
+            }
+            "sig_id" => info.sig_id = Some(v),
+            "sig_key" => info.sig_key = Some(v),
+            "sig_hashalgo" => info.sig_hashalgo = Some(v),
+            _ => {}
+        }
+    }
+    info
+}
+
+/// Parse /boot/config-* lines for module signing options.
+pub fn parse_config_sig(config: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in config.lines() {
+        let l = line.trim();
+        if l.starts_with("CONFIG_MODULE_SIG") || l.starts_with("CONFIG_MODULE_FORCE_LOAD") {
+            out.push((l.to_string(), String::new()));
+        }
+    }
+    out
+}
+
+/// Whether enforce mode is on: CONFIG_MODULE_SIG_FORCE=y or
+/// /sys/module/module/parameters sig_enforce? Use config text.
+pub fn sig_enforced(config: &str) -> bool {
+    config
+        .lines()
+        .any(|l| l.trim() == "CONFIG_MODULE_SIG_FORCE=y")
+}
+
+/// Find .ko files under a modules dir (non-recursive depth cap via walk).
+pub fn find_modules(dir: &str, limit: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(d: &std::path::Path, depth: u32, out: &mut Vec<String>, limit: usize) {
+        if depth > 8 || out.len() >= limit {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(d) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, depth + 1, out, limit);
+            } else if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                if n.ends_with(".ko") || n.contains(".ko.") {
+                    out.push(p.display().to_string());
+                    if out.len() >= limit {
+                        return;
+                    }
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
             }
         }
-        Ok(store)
     }
+    walk(std::path::Path::new(dir), 0, &mut out, limit);
+    out.sort();
+    out
+}
+
+/// Audit a list of module paths via `modinfo` (external command).
+pub fn audit(paths: &[String]) -> Vec<SigInfo> {
+    paths
+        .iter()
+        .map(|p| {
+            let name = std::path::Path::new(p)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(p);
+            let out = std::process::Command::new("modinfo").arg(p).output();
+            match out {
+                Ok(o) if o.status.success() => {
+                    parse_modinfo(&String::from_utf8_lossy(&o.stdout), name)
+                }
+                _ => SigInfo {
+                    module: name.to_string(),
+                    ..Default::default()
+                },
+            }
+        })
+        .collect()
+}
+
+/// Summary: signed/unsigned counts + distinct signers.
+pub fn summarize(infos: &[SigInfo]) -> (usize, usize, Vec<String>) {
+    let signed = infos.iter().filter(|i| i.signed).count();
+    let mut signers: Vec<String> = infos.iter().filter_map(|i| i.signer.clone()).collect();
+    signers.sort();
+    signers.dedup();
+    (signed, infos.len() - signed, signers)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_signing(id: &str, name: &str) -> Signing {
-        Signing {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_sig_fields() {
+        let t = "filename: /lib/x.ko\nsigner: Build time autogenerated kernel key\nsig_id: PKCS#7\nsig_key: 72:65\nsig_hashalgo: sha512\n";
+        let i = parse_modinfo(t, "x.ko");
+        assert!(i.signed);
+        assert_eq!(
+            i.signer.as_deref(),
+            Some("Build time autogenerated kernel key")
+        );
+        assert_eq!(i.sig_hashalgo.as_deref(), Some("sha512"));
     }
 
     #[test]
-    fn test_create() {
-        let m = ModuleSigning::new("ModuleSigning");
-        assert_eq!(m.name, "ModuleSigning");
-        assert_eq!(m.signing_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn unsigned_module() {
+        let i = parse_modinfo("filename: /a.ko\nlicense: GPL\n", "a.ko");
+        assert!(!i.signed);
     }
 
     #[test]
-    fn test_add_signing() {
-        let mut m = ModuleSigning::new("ModuleSigning");
-        m.add_signing(sample_signing("a1", "Alpha")).unwrap();
-        assert_eq!(m.signing_count(), 1);
-        assert!(m.get_signing("a1").is_some());
+    fn config_parse() {
+        let c =
+            "CONFIG_MODULE_SIG=y\nCONFIG_MODULE_SIG_ALL=y\n# CONFIG_MODULE_SIG_FORCE is not set\n";
+        let v = parse_config_sig(c);
+        assert_eq!(v.len(), 2);
+        assert!(!sig_enforced(c));
+        assert!(sig_enforced("CONFIG_MODULE_SIG_FORCE=y\n"));
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ModuleSigning::new("ModuleSigning");
-        assert!(m.add_signing(sample_signing("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ModuleSigning::new("ModuleSigning");
-        m.add_signing(sample_signing("x", "One")).unwrap();
-        assert!(m.add_signing(sample_signing("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ModuleSigning::new("ModuleSigning");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn summarize_counts() {
+        let infos = vec![
+            SigInfo {
+                module: "a".into(),
+                signed: true,
+                signer: Some("k1".into()),
+                ..Default::default()
+            },
+            SigInfo {
+                module: "b".into(),
+                signed: false,
+                ..Default::default()
+            },
+        ];
+        let (s, u, signers) = summarize(&infos);
+        assert_eq!((s, u), (1, 1));
+        assert_eq!(signers, vec!["k1"]);
     }
 }
