@@ -1,6 +1,6 @@
 ---
 name: sigmaos-module-signing-maintenance
-description: Maintain SigmaOS-module-signing (system): module signing component
+description: "Maintain SigmaOS-module-signing (system): module signing component"
 ---
 
 # SigmaOS-module-signing Maintenance & Parity Skill
