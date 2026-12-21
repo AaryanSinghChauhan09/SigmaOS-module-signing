@@ -3,7 +3,7 @@ name = "SigmaOS-module-signing"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "module signing component"
+description = "kernel module signature audit"
 upstream = []
 
 [contract]

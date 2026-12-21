@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** module signing component
+- **Description:** kernel module signature audit
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-module-signing` · Version `0.1.0` · Kind `kernel_subsystem` · Category `Kernel`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
