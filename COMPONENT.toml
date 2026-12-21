@@ -7,7 +7,7 @@ description = "kernel module signature audit"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-module-signing", "sigmaos-module-signing"]
 depends_on = []
 
 [maturity]
