@@ -4,7 +4,7 @@ module signing component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `SigmaOS-module-signing`, `sigmaos-module-signing`
 - **Maturity:** Implemented
 - **Language:** rust
 
