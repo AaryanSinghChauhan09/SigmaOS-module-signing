@@ -1,6 +1,6 @@
 # SigmaOS-module-signing
 
-- **Description:** module signing component
+- **Description:** kernel module signature audit
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~205 non-empty LOC
 - **Tests:** `tests/` present
